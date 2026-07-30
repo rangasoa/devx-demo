@@ -1,0 +1,102 @@
+name: Nexus cost gate
+
+# Prices the Terraform plan in this PR and enforces the organization's cost
+# guardrails, which live centrally in Nexus rather than in this file.
+#
+# WHY THE SPARSE CHECKOUT: the action lives in a PRIVATE repo, and GitHub cannot
+# resolve `uses: owner/private-repo/path@ref` from a repo without access. So we
+# check the action out onto the runner and reference it by local path.
+#
+# This is also the thing being tested. The action loads its pricing library via
+# a path relative to its own `github.action_path` — that resolution has never
+# been exercised from a CONSUMING repository, and it is the single unknown that
+# blocks external adoption. If step 2 fails, that is the bug we came to find.
+
+on:
+  pull_request:
+    paths:
+      - "infra/**/*.tf"
+      - ".github/workflows/nexus-cost-gate.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write # to post/update the one comment
+
+concurrency:
+  group: nexus-cost-gate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cost-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # 1. This repo. fetch-depth: 0 so the action can diff base...head for its
+      #    path filter; without it the filter is skipped with a warning.
+      - name: Checkout this repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # 2. The action itself, from the private Nexus repo.
+      #    sparse-checkout pulls ONLY the action and the pricing library it
+      #    loads by relative path — not the whole monorepo.
+      - name: Checkout the Nexus cost-diff action
+        uses: actions/checkout@v4
+        with:
+          repository: optmin-ai/nexus-finops
+          ref: staging
+          token: ${{ secrets.NEXUS_ACTION_TOKEN }}
+          path: .nexus
+          sparse-checkout: |
+            dev-platform/actions/cost-diff
+            packages/sdk/src/nexus_sdk
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      # 3. A real plan, with no cloud credentials. -refresh=false means we never
+      #    touch a live account; the trade-off is that drift is invisible.
+      - name: Render the Terraform plan
+        working-directory: infra
+        run: |
+          terraform init -input=false -no-color
+          terraform plan -refresh=false -input=false -no-color -out=plan.out
+          terraform show -json plan.out > "$RUNNER_TEMP/plan.json"
+          echo "Resource changes in plan:"
+          python3 -c "import json,sys; p=json.load(open('$RUNNER_TEMP/plan.json')); print(len(p.get('resource_changes',[])))"
+
+      - name: Nexus cost gate
+        id: gate
+        uses: ./.nexus/dev-platform/actions/cost-diff
+        with:
+          plan-json: ${{ runner.temp }}/plan.json
+          nexus-api-url: ${{ vars.NEXUS_API_URL }}
+          nexus-api-key: ${{ secrets.NEXUS_API_KEY }}
+          base-ref: ${{ github.event.pull_request.base.sha }}
+          head-ref: ${{ github.event.pull_request.head.sha }}
+          paths: |
+            infra/**/*.tf
+          # Deliberately NO max-* thresholds here. The guardrail comes from
+          # Nexus, which is the whole point — a platform team tightens one rule
+          # centrally instead of opening a PR against every repo.
+
+      # Always runs, so a blocked check still leaves the numbers in the log.
+      - name: Summary
+        if: always()
+        run: |
+          echo "### Nexus cost gate" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Field | Value |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Monthly delta | ${{ steps.gate.outputs.monthly-cost-delta }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Forecast coverage | ${{ steps.gate.outputs.forecast-coverage-pct }}% |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Guardrail | ${{ steps.gate.outputs.policy-name }} (${{ steps.gate.outputs.policy-enforcement }}) |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Total changes | ${{ steps.gate.outputs.total-changes }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Unpriced | ${{ steps.gate.outputs.unpriced-count }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Spend context | ${{ steps.gate.outputs.spend-context-available }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Passed | ${{ steps.gate.outputs.threshold-passed }} |" >> "$GITHUB_STEP_SUMMARY"
