@@ -57,16 +57,16 @@ resource "aws_ebs_volume" "api_data" {
 
 resource "aws_instance" "batch" {
   ami           = "ami-0c02fb55956c7d316"
-  instance_type = "c5.4xlarge"
+  instance_type = "t3.small"
   tags          = { Name = "nexus-demo-batch" }
 }
 
 resource "aws_db_instance" "primary" {
   identifier          = "nexus-demo-primary"
   engine              = "postgres"
-  instance_class      = "db.m5.xlarge"
+  instance_class      = "db.t3.small"
   allocated_storage   = 100
-  multi_az            = true # doubles the compute line
+  multi_az            = false
   username            = "nexus"
   password            = "placeholder-never-applied"
   skip_final_snapshot = true
