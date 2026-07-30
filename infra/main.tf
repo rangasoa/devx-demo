@@ -64,9 +64,9 @@ resource "aws_instance" "batch" {
 resource "aws_db_instance" "primary" {
   identifier          = "nexus-demo-primary"
   engine              = "postgres"
-  instance_class      = "db.m5.xlarge"
+  instance_class      = "db.t3.small"
   allocated_storage   = 100
-  multi_az            = true # doubles the compute line
+  multi_az            = false
   username            = "nexus"
   password            = "placeholder-never-applied"
   skip_final_snapshot = true
