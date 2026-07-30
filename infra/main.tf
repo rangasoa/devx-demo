@@ -57,7 +57,7 @@ resource "aws_ebs_volume" "api_data" {
 
 resource "aws_instance" "batch" {
   ami           = "ami-0c02fb55956c7d316"
-  instance_type = "c5.4xlarge"
+  instance_type = "c5.9xlarge"
   tags          = { Name = "nexus-demo-batch" }
 }
 
